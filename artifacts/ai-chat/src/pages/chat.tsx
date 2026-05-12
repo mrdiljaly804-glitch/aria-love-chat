@@ -1,73 +1,112 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { useLocation, useParams } from 'wouter';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowUp, Menu, MessageSquare, Plus, Trash2, X } from 'lucide-react';
-import { useGetOpenaiConversation, useListOpenaiConversations, useCreateOpenaiConversation, useDeleteOpenaiConversation, getListOpenaiConversationsQueryKey } from '@workspace/api-client-react';
+import { Heart, Menu, Send, Plus, Trash2, Sparkles, MessageCircleHeart } from 'lucide-react';
+import {
+  useGetOpenaiConversation,
+  useListOpenaiConversations,
+  useCreateOpenaiConversation,
+  useDeleteOpenaiConversation,
+  getListOpenaiConversationsQueryKey,
+  getGetOpenaiConversationQueryKey,
+} from '@workspace/api-client-react';
 import { useChatStream } from '@/hooks/use-chat-stream';
 import { useQueryClient } from '@tanstack/react-query';
-
+import { FloatingHearts, SparkleParticle } from '@/components/floating-hearts';
+import { playClick, playSend, playDelete } from '@/lib/sound';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { cn } from '@/lib/utils';
 import { Drawer, DrawerContent, DrawerTrigger } from '@/components/ui/drawer';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+
+interface Sparkle {
+  id: number;
+  x: number;
+  y: number;
+}
+
+const SUGGESTED_PROMPTS = [
+  "Write me a love poem",
+  "How do I express my feelings?",
+  "Plan a romantic date night",
+  "Send a sweet good morning message",
+];
 
 export function ChatPage() {
   const [, setLocation] = useLocation();
   const params = useParams();
   const conversationId = params.id ? parseInt(params.id) : undefined;
-  
+
   const { data: conversations } = useListOpenaiConversations();
-  const { data: conversationData } = useGetOpenaiConversation(conversationId || 0, {
-    query: { enabled: !!conversationId }
-  });
-  
+  const { data: conversationData } = useGetOpenaiConversation(
+    conversationId || 0,
+    { query: { enabled: !!conversationId, queryKey: getGetOpenaiConversationQueryKey(conversationId || 0) } }
+  );
+
   const createConversation = useCreateOpenaiConversation();
   const deleteConversation = useDeleteOpenaiConversation();
   const queryClient = useQueryClient();
-
   const { sendMessage, streamingMessage, isStreaming, optimisticMessage } = useChatStream(conversationId);
 
   const [input, setInput] = useState('');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [sparkles, setSparkles] = useState<Sparkle[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const sparkleId = useRef(0);
 
-  const handleNewChat = () => {
-    createConversation.mutate({ data: { title: 'New Chat' } }, {
-      onSuccess: (data) => {
-        queryClient.invalidateQueries({ queryKey: getListOpenaiConversationsQueryKey() });
-        setLocation(`/c/${data.id}`);
-        setIsSidebarOpen(false);
+  const addSparkle = useCallback((e: React.MouseEvent) => {
+    const id = sparkleId.current++;
+    setSparkles(prev => [...prev, { id, x: e.clientX, y: e.clientY }]);
+    setTimeout(() => setSparkles(prev => prev.filter(s => s.id !== id)), 700);
+  }, []);
+
+  const handleNewChat = (e: React.MouseEvent) => {
+    playClick();
+    addSparkle(e);
+    createConversation.mutate(
+      { data: { title: 'New Chat' } },
+      {
+        onSuccess: (data) => {
+          queryClient.invalidateQueries({ queryKey: getListOpenaiConversationsQueryKey() });
+          setLocation(`/c/${data.id}`);
+          setIsSidebarOpen(false);
+        },
       }
-    });
+    );
   };
 
   const handleDeleteChat = (id: number, e: React.MouseEvent) => {
     e.stopPropagation();
-    deleteConversation.mutate({ id }, {
-      onSuccess: () => {
-        queryClient.invalidateQueries({ queryKey: getListOpenaiConversationsQueryKey() });
-        if (conversationId === id) {
-          setLocation('/');
-        }
+    playDelete();
+    addSparkle(e);
+    deleteConversation.mutate(
+      { id },
+      {
+        onSuccess: () => {
+          queryClient.invalidateQueries({ queryKey: getListOpenaiConversationsQueryKey() });
+          if (conversationId === id) setLocation('/');
+        },
       }
-    });
+    );
   };
 
-  const handleSend = () => {
-    if (!input.trim()) return;
+  const handleSend = (e?: React.MouseEvent) => {
+    if (!input.trim() || isStreaming) return;
+    if (e) addSparkle(e);
+    playSend();
 
     if (!conversationId) {
-      // Create new chat and send message
-      createConversation.mutate({ data: { title: input.substring(0, 30) } }, {
-        onSuccess: (data) => {
-          setLocation(`/c/${data.id}`);
-          // The message will be sent once the component re-renders with the new ID
-          // In a real app we'd queue this, for now we just create the chat
+      createConversation.mutate(
+        { data: { title: input.substring(0, 30) } },
+        {
+          onSuccess: (data) => {
+            queryClient.invalidateQueries({ queryKey: getListOpenaiConversationsQueryKey() });
+            setLocation(`/c/${data.id}`);
+          },
         }
-      });
+      );
       return;
     }
 
@@ -89,176 +128,323 @@ export function ChatPage() {
   }, [conversationData?.messages, streamingMessage, optimisticMessage]);
 
   const SidebarContent = () => (
-    <div className="flex h-full w-full flex-col bg-sidebar/80 backdrop-blur-xl border-r border-sidebar-border">
-      <div className="p-4">
-        <Button 
-          onClick={handleNewChat} 
-          className="w-full justify-start gap-2 bg-primary/10 text-primary hover:bg-primary/20 border border-primary/20 transition-all duration-300 shadow-[0_0_15px_rgba(var(--primary),0.1)] hover:shadow-[0_0_25px_rgba(var(--primary),0.2)]"
+    <div
+      className="flex h-full w-full flex-col glass-deep"
+      style={{ borderRight: '1px solid rgba(255,45,142,0.15)' }}
+    >
+      {/* Logo */}
+      <div className="p-5 border-b border-pink-500/10">
+        <div className="flex items-center gap-2 mb-4">
+          <div className="animate-heartbeat">
+            <Heart className="h-5 w-5 fill-pink-400 text-pink-400" />
+          </div>
+          <span
+            className="text-lg font-bold love-gradient-text"
+            style={{ fontFamily: 'Pacifico, cursive' }}
+          >
+            LoveChat
+          </span>
+        </div>
+        <motion.button
+          data-testid="button-new-chat"
+          whileHover={{ scale: 1.03 }}
+          whileTap={{ scale: 0.97 }}
+          onClick={handleNewChat}
+          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl love-gradient text-white font-semibold text-sm shadow-lg transition-all"
+          style={{ boxShadow: '0 0 20px rgba(255,45,142,0.4), 0 0 40px rgba(192,38,211,0.2)' }}
         >
           <Plus className="h-4 w-4" />
           New Chat
-        </Button>
+        </motion.button>
       </div>
-      <ScrollArea className="flex-1 px-2">
-        <div className="space-y-1 pb-4">
+
+      {/* Conversation List */}
+      <ScrollArea className="flex-1 px-3 py-3">
+        <div className="space-y-1.5">
           {!conversations?.length && (
-            <div className="text-center px-4 py-8 text-sm text-muted-foreground">
-              No conversations yet. Start a new one!
+            <div className="text-center px-4 py-10 text-sm text-muted-foreground">
+              <Heart className="h-8 w-8 mx-auto mb-2 text-pink-400/30 fill-pink-400/20" />
+              <p>No chats yet.</p>
+              <p className="text-xs mt-1 opacity-60">Start a new conversation!</p>
             </div>
           )}
           {conversations?.map((conv) => (
-            <div
+            <motion.div
               key={conv.id}
+              data-testid={`card-conversation-${conv.id}`}
+              whileHover={{ x: 3 }}
               onClick={() => {
+                playClick();
                 setLocation(`/c/${conv.id}`);
                 setIsSidebarOpen(false);
               }}
               className={cn(
-                "group flex w-full items-center justify-between rounded-lg px-3 py-2 text-sm transition-all duration-200 cursor-pointer",
-                conversationId === conv.id 
-                  ? "bg-accent/15 text-accent-foreground border border-accent/20 shadow-[inset_0_0_15px_rgba(var(--accent),0.05)]" 
-                  : "text-muted-foreground hover:bg-white/5 hover:text-foreground border border-transparent"
+                'group flex w-full items-center justify-between rounded-2xl px-3 py-2.5 text-sm cursor-pointer transition-all duration-200',
+                conversationId === conv.id
+                  ? 'glass-pink neon-border text-foreground'
+                  : 'text-muted-foreground hover:text-foreground hover:bg-pink-500/5 border border-transparent'
               )}
             >
               <div className="flex items-center gap-2 overflow-hidden">
-                <MessageSquare className="h-4 w-4 shrink-0 opacity-70" />
-                <span className="truncate">{conv.title || 'New Chat'}</span>
+                <MessageCircleHeart
+                  className={cn(
+                    'h-3.5 w-3.5 shrink-0',
+                    conversationId === conv.id ? 'text-pink-400' : 'opacity-50'
+                  )}
+                />
+                <span className="truncate font-medium">{conv.title || 'New Chat'}</span>
               </div>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-6 w-6 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity hover:bg-destructive/20 hover:text-destructive"
+              <motion.button
+                whileHover={{ scale: 1.2 }}
+                whileTap={{ scale: 0.85 }}
+                data-testid={`button-delete-${conv.id}`}
+                className="h-6 w-6 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center rounded-lg hover:bg-rose-500/20 hover:text-rose-400"
                 onClick={(e) => handleDeleteChat(conv.id, e)}
               >
-                <Trash2 className="h-3.5 w-3.5" />
-              </Button>
-            </div>
+                <Trash2 className="h-3 w-3" />
+              </motion.button>
+            </motion.div>
           ))}
         </div>
       </ScrollArea>
+
+      <div className="p-4 border-t border-pink-500/10 text-center text-xs text-muted-foreground/40">
+        Made with <Heart className="inline h-3 w-3 fill-pink-400/60 text-pink-400/60 mx-0.5" /> for you
+      </div>
     </div>
   );
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-background">
+    <div className="flex h-screen w-full overflow-hidden bg-background relative">
+      {/* Animated background */}
+      <FloatingHearts />
+
+      {/* Sparkle particles */}
+      {sparkles.map(s => <SparkleParticle key={s.id} x={s.x} y={s.y} />)}
+
+      {/* Radial ambient glows */}
+      <div
+        className="fixed inset-0 pointer-events-none z-0"
+        style={{
+          background: `
+            radial-gradient(ellipse 60% 50% at 20% 80%, rgba(255,45,142,0.07) 0%, transparent 70%),
+            radial-gradient(ellipse 50% 40% at 80% 20%, rgba(124,58,237,0.08) 0%, transparent 70%),
+            radial-gradient(ellipse 40% 60% at 50% 50%, rgba(192,38,211,0.04) 0%, transparent 70%)
+          `,
+        }}
+      />
+
       {/* Desktop Sidebar */}
-      <div className="hidden md:flex w-72 flex-col">
+      <div className="hidden md:flex w-72 flex-col relative z-10">
         <SidebarContent />
       </div>
 
-      {/* Main Chat Area */}
-      <div className="flex flex-1 flex-col relative z-10">
+      {/* Main area */}
+      <div className="flex flex-1 flex-col relative z-10 min-w-0">
         {/* Header */}
-        <header className="flex h-14 items-center gap-2 border-b border-white/5 bg-background/50 px-4 backdrop-blur-md sticky top-0 z-20">
+        <header
+          className="flex h-14 items-center gap-3 px-4 sticky top-0 z-20 glass-deep"
+          style={{ borderBottom: '1px solid rgba(255,45,142,0.12)' }}
+        >
+          {/* Mobile menu */}
           <Drawer open={isSidebarOpen} onOpenChange={setIsSidebarOpen}>
             <DrawerTrigger asChild>
-              <Button variant="ghost" size="icon" className="md:hidden">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="md:hidden text-pink-300 hover:text-pink-200 hover:bg-pink-500/10"
+                data-testid="button-menu"
+                onClick={() => playClick()}
+              >
                 <Menu className="h-5 w-5" />
               </Button>
             </DrawerTrigger>
-            <DrawerContent className="h-[80vh] bg-background border-border">
+            <DrawerContent className="h-[85vh] bg-background border-pink-500/20">
               <SidebarContent />
             </DrawerContent>
           </Drawer>
-          <div className="font-medium text-sm text-foreground/80 tracking-wide truncate">
-            {conversationData?.title || 'AI Companion'}
+
+          <div className="flex items-center gap-2 flex-1 min-w-0">
+            <Heart className="h-4 w-4 fill-pink-400 text-pink-400 animate-heartbeat shrink-0" />
+            <span className="text-sm font-semibold truncate text-foreground/80">
+              {conversationData?.title || 'LoveChat AI'}
+            </span>
           </div>
+
+          <motion.div
+            animate={{ rotate: [0, 15, -10, 15, 0] }}
+            transition={{ duration: 3, repeat: Infinity, repeatDelay: 4 }}
+          >
+            <Sparkles className="h-4 w-4 text-purple-400 opacity-70" />
+          </motion.div>
         </header>
 
-        {/* Chat Messages */}
-        <div 
-          ref={scrollRef}
-          className="flex-1 overflow-y-auto px-4 py-6 scroll-smooth"
-        >
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
+        {/* Messages area */}
+        <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-6 relative">
+          <div className="mx-auto flex w-full max-w-2xl flex-col gap-5">
+
+            {/* Welcome screen */}
             {!conversationId && (
-              <div className="flex flex-col items-center justify-center py-20 text-center space-y-8 animate-in fade-in zoom-in duration-700">
+              <motion.div
+                initial={{ opacity: 0, y: 30 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.7, ease: 'easeOut' }}
+                className="flex flex-col items-center justify-center py-16 text-center space-y-8"
+              >
+                {/* Glowing heart icon */}
                 <div className="relative">
-                  <div className="absolute -inset-8 rounded-full bg-primary/20 blur-3xl opacity-50 pulse-glow" />
-                  <div className="h-20 w-20 rounded-full border border-primary/30 bg-background/50 flex items-center justify-center backdrop-blur-xl shadow-[0_0_40px_rgba(var(--primary),0.3)] relative z-10">
-                    <MessageSquare className="h-8 w-8 text-primary" />
-                  </div>
+                  <div
+                    className="absolute -inset-10 rounded-full opacity-40"
+                    style={{
+                      background: 'radial-gradient(circle, rgba(255,45,142,0.35) 0%, rgba(124,58,237,0.2) 50%, transparent 70%)',
+                      animation: 'glow-pulse 2.5s ease-in-out infinite',
+                    }}
+                  />
+                  <motion.div
+                    className="h-24 w-24 rounded-full flex items-center justify-center relative z-10 glass-pink neon-border"
+                    animate={{ scale: [1, 1.04, 1] }}
+                    transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
+                  >
+                    <Heart className="h-10 w-10 fill-pink-400 text-pink-400 animate-heartbeat" />
+                  </motion.div>
                 </div>
-                <div className="space-y-2">
-                  <h1 className="text-3xl font-bold tracking-tight text-foreground/90 font-mono">
-                    Nexus<span className="text-primary">.ai</span>
+
+                <div className="space-y-3">
+                  <h1
+                    className="text-5xl love-gradient-text"
+                    style={{ fontFamily: 'Pacifico, cursive' }}
+                  >
+                    LoveChat
                   </h1>
-                  <p className="text-muted-foreground text-sm max-w-[300px] mx-auto">
-                    A next-generation AI companion. Precise, powerful, and ready to assist.
+                  <p className="text-muted-foreground text-sm max-w-xs mx-auto leading-relaxed">
+                    Your romantic AI companion — here to help you express what's in your heart.
                   </p>
                 </div>
-                
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 w-full max-w-2xl mt-8">
-                  {[
-                    "Write a python script to parse logs",
-                    "Explain quantum computing simply",
-                    "How do I center a div in CSS?",
-                    "Draft an email to my team"
-                  ].map((prompt, i) => (
-                    <button
+
+                {/* Suggested prompts */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-lg">
+                  {SUGGESTED_PROMPTS.map((prompt, i) => (
+                    <motion.button
                       key={i}
-                      onClick={() => {
+                      data-testid={`button-prompt-${i}`}
+                      initial={{ opacity: 0, y: 10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ delay: 0.2 + i * 0.08 }}
+                      whileHover={{ scale: 1.03, y: -2 }}
+                      whileTap={{ scale: 0.97 }}
+                      onClick={(e) => {
+                        playClick();
+                        addSparkle(e);
                         setInput(prompt);
                         textareaRef.current?.focus();
                       }}
-                      className="text-left px-4 py-3 rounded-xl border border-white/5 bg-white/[0.02] hover:bg-white/[0.05] hover:border-primary/30 transition-all duration-300 text-sm text-muted-foreground hover:text-foreground"
+                      className="text-left px-4 py-3 rounded-2xl glass-pink neon-border text-sm text-foreground/80 hover:text-foreground transition-all duration-300 font-medium"
                     >
+                      <span className="text-pink-400 mr-1.5">♡</span>
                       {prompt}
-                    </button>
+                    </motion.button>
                   ))}
                 </div>
-              </div>
+              </motion.div>
             )}
 
+            {/* Message bubbles */}
             <AnimatePresence initial={false}>
               {conversationData?.messages.map((msg, idx) => (
                 <motion.div
                   key={msg.id}
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.3, delay: idx * 0.05 }}
-                  className={cn(
-                    "flex w-full",
-                    msg.role === 'user' ? "justify-end" : "justify-start"
-                  )}
+                  initial={{ opacity: 0, y: 14, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  transition={{ duration: 0.35, delay: Math.min(idx * 0.04, 0.3), ease: [0.34, 1.2, 0.64, 1] }}
+                  className={cn('flex w-full', msg.role === 'user' ? 'justify-end' : 'justify-start')}
                 >
-                  <div className={cn(
-                    "max-w-[85%] rounded-2xl px-5 py-3.5 text-[15px] leading-relaxed",
-                    msg.role === 'user'
-                      ? "bg-primary text-primary-foreground shadow-[0_4px_20px_rgba(var(--primary),0.25)] rounded-br-sm"
-                      : "bg-white/[0.03] border border-white/[0.05] text-foreground shadow-sm rounded-bl-sm backdrop-blur-md"
-                  )}>
+                  {msg.role === 'assistant' && (
+                    <div className="mr-2 mt-1 shrink-0">
+                      <div className="h-7 w-7 rounded-full glass-pink neon-border flex items-center justify-center">
+                        <Heart className="h-3 w-3 fill-pink-400 text-pink-400" />
+                      </div>
+                    </div>
+                  )}
+                  <div
+                    data-testid={`text-message-${msg.id}`}
+                    className={cn(
+                      'max-w-[80%] rounded-3xl px-5 py-3.5 text-[14.5px] leading-relaxed font-medium',
+                      msg.role === 'user'
+                        ? 'text-white rounded-br-lg'
+                        : 'glass-pink neon-border text-foreground rounded-bl-lg'
+                    )}
+                    style={
+                      msg.role === 'user'
+                        ? {
+                            background: 'linear-gradient(135deg, #ff2d8e, #c026d3, #7c3aed)',
+                            boxShadow: '0 4px 24px rgba(255,45,142,0.4), 0 0 40px rgba(192,38,211,0.2)',
+                          }
+                        : {}
+                    }
+                  >
                     {msg.content}
                   </div>
                 </motion.div>
               ))}
 
+              {/* Optimistic user message */}
               {optimisticMessage && (
                 <motion.div
-                  initial={{ opacity: 0, y: 10, scale: 0.98 }}
+                  key="optimistic"
+                  initial={{ opacity: 0, y: 14, scale: 0.96 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   className="flex w-full justify-end"
                 >
-                  <div className="max-w-[85%] rounded-2xl px-5 py-3.5 text-[15px] leading-relaxed bg-primary text-primary-foreground shadow-[0_4px_20px_rgba(var(--primary),0.25)] rounded-br-sm">
+                  <div
+                    className="max-w-[80%] rounded-3xl rounded-br-lg px-5 py-3.5 text-[14.5px] leading-relaxed font-medium text-white"
+                    style={{
+                      background: 'linear-gradient(135deg, #ff2d8e, #c026d3, #7c3aed)',
+                      boxShadow: '0 4px 24px rgba(255,45,142,0.4)',
+                    }}
+                  >
                     {optimisticMessage}
                   </div>
                 </motion.div>
               )}
 
+              {/* Streaming assistant message */}
               {(isStreaming || streamingMessage) && (
                 <motion.div
-                  initial={{ opacity: 0, y: 10 }}
+                  key="streaming"
+                  initial={{ opacity: 0, y: 14 }}
                   animate={{ opacity: 1, y: 0 }}
                   className="flex w-full justify-start"
                 >
-                  <div className="max-w-[85%] rounded-2xl px-5 py-3.5 text-[15px] leading-relaxed bg-white/[0.03] border border-white/[0.05] text-foreground shadow-sm rounded-bl-sm backdrop-blur-md">
+                  <div className="mr-2 mt-1 shrink-0">
+                    <motion.div
+                      className="h-7 w-7 rounded-full glass-pink neon-border flex items-center justify-center"
+                      animate={{ boxShadow: ['0 0 8px rgba(255,45,142,0.4)', '0 0 20px rgba(255,45,142,0.7)', '0 0 8px rgba(255,45,142,0.4)'] }}
+                      transition={{ duration: 1.2, repeat: Infinity }}
+                    >
+                      <Heart className="h-3 w-3 fill-pink-400 text-pink-400 animate-heartbeat" />
+                    </motion.div>
+                  </div>
+                  <div className="max-w-[80%] rounded-3xl rounded-bl-lg px-5 py-3.5 text-[14.5px] leading-relaxed font-medium glass-pink neon-border text-foreground">
                     {streamingMessage ? (
-                      <span>{streamingMessage}<span className="inline-block w-1.5 h-4 ml-1 bg-primary/80 animate-pulse align-middle" /></span>
+                      <span>
+                        {streamingMessage}
+                        <motion.span
+                          className="inline-block w-1.5 h-4 ml-1 rounded-full bg-pink-400 align-middle"
+                          animate={{ opacity: [1, 0, 1] }}
+                          transition={{ duration: 0.7, repeat: Infinity }}
+                        />
+                      </span>
                     ) : (
-                      <div className="flex gap-1.5 py-1.5 items-center">
-                        <motion.div className="w-1.5 h-1.5 bg-primary/60 rounded-full" animate={{ y: [0, -3, 0] }} transition={{ repeat: Infinity, duration: 0.6, delay: 0 }} />
-                        <motion.div className="w-1.5 h-1.5 bg-primary/60 rounded-full" animate={{ y: [0, -3, 0] }} transition={{ repeat: Infinity, duration: 0.6, delay: 0.2 }} />
-                        <motion.div className="w-1.5 h-1.5 bg-primary/60 rounded-full" animate={{ y: [0, -3, 0] }} transition={{ repeat: Infinity, duration: 0.6, delay: 0.4 }} />
+                      <div className="flex gap-1.5 py-1 items-center">
+                        {[0, 0.18, 0.36].map((delay, i) => (
+                          <motion.div
+                            key={i}
+                            className="w-2 h-2 rounded-full"
+                            style={{ background: 'linear-gradient(135deg, #ff2d8e, #c026d3)' }}
+                            animate={{ y: [0, -5, 0], scale: [1, 1.2, 1] }}
+                            transition={{ duration: 0.7, repeat: Infinity, delay }}
+                          />
+                        ))}
                       </div>
                     )}
                   </div>
@@ -268,45 +454,69 @@ export function ChatPage() {
           </div>
         </div>
 
-        {/* Input Area */}
-        <div className="p-4 bg-gradient-to-t from-background via-background/90 to-transparent pt-10">
-          <div className="mx-auto max-w-3xl relative">
-            <div className="absolute -inset-1 bg-gradient-to-r from-primary/10 via-primary/5 to-primary/10 rounded-2xl blur-lg pointer-events-none opacity-50" />
-            <div className="relative flex items-end gap-2 rounded-2xl border border-white/10 bg-background/80 p-2 shadow-[0_8px_30px_rgba(0,0,0,0.5)] backdrop-blur-xl focus-within:border-primary/40 focus-within:shadow-[0_0_20px_rgba(var(--primary),0.15)] transition-all duration-300">
-              <Textarea
-                ref={textareaRef}
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={handleKeyDown}
-                placeholder="Message Nexus..."
-                className="min-h-[44px] max-h-60 resize-none border-0 bg-transparent px-3 py-3 focus-visible:ring-0 shadow-none text-[15px]"
-                rows={1}
+        {/* Input area */}
+        <div className="p-4 pt-0">
+          <div className="mx-auto max-w-2xl">
+            <div
+              className="relative rounded-3xl glass-deep transition-all duration-300 group"
+              style={{ border: '1px solid rgba(255,45,142,0.2)' }}
+              onFocus={() => {}}
+            >
+              {/* Subtle glow behind input */}
+              <div
+                className="absolute -inset-px rounded-3xl opacity-0 group-focus-within:opacity-100 transition-opacity duration-500 pointer-events-none"
+                style={{
+                  background: 'linear-gradient(135deg, rgba(255,45,142,0.15), rgba(192,38,211,0.1), rgba(124,58,237,0.12))',
+                  filter: 'blur(8px)',
+                }}
               />
-              <div className="pb-1 pr-1 shrink-0">
-                <Button 
-                  size="icon" 
-                  className={cn(
-                    "h-10 w-10 rounded-xl transition-all duration-300",
-                    input.trim() 
-                      ? "bg-primary text-primary-foreground shadow-[0_0_15px_rgba(var(--primary),0.4)] hover:shadow-[0_0_25px_rgba(var(--primary),0.6)] hover:scale-105" 
-                      : "bg-white/5 text-white/40 cursor-not-allowed hover:bg-white/5"
-                  )}
-                  onClick={handleSend}
-                  disabled={!input.trim() || isStreaming}
-                >
-                  <ArrowUp className="h-5 w-5" />
-                </Button>
+
+              <div className="relative flex items-end gap-2 p-2">
+                <Textarea
+                  ref={textareaRef}
+                  data-testid="input-message"
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  placeholder="Say something romantic..."
+                  className="min-h-[46px] max-h-52 resize-none border-0 bg-transparent px-4 py-3.5 focus-visible:ring-0 shadow-none text-[14.5px] font-medium placeholder:text-muted-foreground/50"
+                  rows={1}
+                />
+
+                <div className="pb-2 pr-1 shrink-0">
+                  <motion.button
+                    data-testid="button-send"
+                    onClick={(e) => handleSend(e)}
+                    disabled={!input.trim() || isStreaming}
+                    whileTap={input.trim() ? { scale: 0.88, rotate: -12 } : {}}
+                    className={cn(
+                      'h-11 w-11 rounded-2xl flex items-center justify-center transition-all duration-300',
+                      input.trim() && !isStreaming
+                        ? 'love-gradient text-white send-btn-glow'
+                        : 'bg-white/5 text-white/20 cursor-not-allowed'
+                    )}
+                  >
+                    {isStreaming ? (
+                      <motion.div
+                        animate={{ rotate: 360 }}
+                        transition={{ duration: 1, repeat: Infinity, ease: 'linear' }}
+                      >
+                        <Heart className="h-5 w-5 fill-current" />
+                      </motion.div>
+                    ) : (
+                      <Send className="h-5 w-5" />
+                    )}
+                  </motion.button>
+                </div>
               </div>
             </div>
-            <div className="text-center mt-2 text-[11px] text-muted-foreground/60 font-mono">
-              Nexus may produce inaccurate information.
-            </div>
+
+            <p className="text-center mt-2 text-[11px] text-muted-foreground/35 font-medium">
+              LoveChat may sometimes get things wrong ♡
+            </p>
           </div>
         </div>
       </div>
-      
-      {/* Background Noise Texture */}
-      <div className="fixed inset-0 z-[-1] pointer-events-none opacity-[0.015] bg-[url('data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgMjAwIDIwMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48ZmlsdGVyIGlkPSJhIj48ZmVUdXJidWxlbmNlIHR5cGU9ImZyYWN0YWxOb2lzZSIgYmFzZUZyZXF1ZW5jeT0iMC42NSIgbnVtT2N0YXZlcz0iMyIgc3RpdGNoVGlsZXM9InN0aXRjaCIvPjwvZmlsdGVyPjxyZWN0IHdpZHRoPSIxMDAlIiBoZWlnaHQ9IjEwMCUiIGZpbHRlcj0idXJsKCNhKSIvPjwvc3ZnPg==')]" />
     </div>
   );
 }
